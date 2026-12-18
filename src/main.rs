@@ -4,13 +4,9 @@
 
 use std::env;
 use std::net::SocketAddr;
-use std::sync::Arc;
 
-use suyori_contracts::suyori::plugin::v1::{
-    CatalogPluginServiceExt, MetadataPluginServiceExt, RecommendationPluginServiceExt,
-};
-use suyori_plugin_metadata_anilist::{AniListMetadataConfig, AniListMetadataPlugin};
-use suyori_plugin_sdk::PluginServer;
+use suyori_plugin_metadata_anilist::{AniListMetadataConfig, build_axum_router};
+use suyori_plugin_sdk::bind_axum;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8081";
@@ -31,19 +27,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|err| format!("invalid SUYORI_LISTEN_ADDR `{raw_addr}`: {err}"))?;
 
     let config = AniListMetadataConfig::from_env()?;
-    let plugin = AniListMetadataPlugin::new(config);
-    let shared = Arc::new(plugin.clone());
+    let router = build_axum_router(config);
 
-    PluginServer::with_lifecycle(plugin)
-        .register(|router| {
-            let router = MetadataPluginServiceExt::register(Arc::clone(&shared), router);
-            let router = CatalogPluginServiceExt::register(Arc::clone(&shared), router);
-            RecommendationPluginServiceExt::register(shared, router)
-        })
-        .bind(addr)
-        .await?
-        .serve_until_signal()
-        .await?;
+    bind_axum(addr, router).await?.serve_until_signal().await?;
 
     Ok(())
 }
