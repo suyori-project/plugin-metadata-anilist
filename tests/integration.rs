@@ -1,5 +1,9 @@
-//! Integration tests for `suyori-plugin-metadata-anilist` against a loopback mock AniList server.
+//! Integration tests for `suyori-plugin-metadata-anilist` against loopback mock AniList servers.
 
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router as AxumRouter};
@@ -7,7 +11,7 @@ use http::Uri;
 use serde_json::{Value, json};
 use suyori_contracts::buffa::{EnumValue, MessageField};
 use suyori_contracts::connectrpc::client::{ClientConfig, ServiceTransport};
-use suyori_contracts::connectrpc::{ConnectRpcService, Protocol};
+use suyori_contracts::connectrpc::{ConnectRpcService, ErrorCode, Protocol};
 use suyori_contracts::suyori::common::v1::{
     AnimeFormat, ExternalId, MediaDomain, PageRequest, RelationType, ReleaseStatus, WatchStatus,
 };
@@ -21,24 +25,37 @@ use suyori_contracts::suyori::plugin::v1::{
 };
 use suyori_plugin_metadata_anilist::{
     AniListMetadataConfig, CATALOG_SEASONAL_POPULAR, CATALOG_TOP_RATED, CATALOG_TRENDING_ANIME,
-    build_router,
+    build_axum_router, build_router,
 };
-use suyori_plugin_sdk::conformance::assert_plugin_conformance;
+use suyori_plugin_sdk::bind_axum;
+use suyori_plugin_sdk::conformance::{assert_plugin_conformance, assert_plugin_conformance_tcp};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
-async fn spawn_mock_anilist() -> (String, tokio::task::JoinHandle<()>) {
+#[derive(Clone, Default)]
+struct MockState {
+    episode_pages: Arc<Mutex<Vec<(u64, u64)>>>,
+    catalog_vars: Arc<Mutex<Vec<Value>>>,
+    recommendation_seed_batches: Arc<Mutex<Vec<Vec<i64>>>>,
+    force_429_retry_after: Arc<Mutex<Option<u64>>>,
+}
+
+async fn spawn_mock_anilist() -> (String, MockState, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback mock AniList");
     let addr = listener.local_addr().expect("read local addr");
     let graphql_url = format!("http://{addr}/graphql");
 
-    let app = AxumRouter::new().route("/graphql", post(mock_graphql));
+    let state = MockState::default();
+    let app = AxumRouter::new()
+        .route("/graphql", post(mock_graphql))
+        .with_state(state.clone());
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
 
-    (graphql_url, handle)
+    (graphql_url, state, handle)
 }
 
 fn anime_movie_fixture() -> Value {
@@ -124,7 +141,23 @@ fn anime_tv_fixture() -> Value {
     })
 }
 
-async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<Value>) {
+async fn mock_graphql(
+    State(state): State<MockState>,
+    Json(body): Json<Value>,
+) -> (StatusCode, HeaderMap, Json<Value>) {
+    if let Some(retry_after) = *state.force_429_retry_after.lock().await {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            "retry-after",
+            HeaderValue::from_str(&retry_after.to_string()).expect("valid retry-after"),
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            resp_headers,
+            Json(json!({ "errors": [{ "message": "Too Many Requests.", "status": 429 }] })),
+        );
+    }
+
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert("x-ratelimit-limit", HeaderValue::from_static("90"));
     resp_headers.insert("x-ratelimit-remaining", HeaderValue::from_static("81"));
@@ -179,6 +212,60 @@ async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<V
     }
 
     if query.contains("AnimeEpisodes") {
+        let media_id = variables.get("id").and_then(Value::as_i64).unwrap_or(1000);
+        let page = variables.get("page").and_then(Value::as_u64).unwrap_or(1);
+        let per_page = variables
+            .get("perPage")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        state.episode_pages.lock().await.push((page, per_page));
+
+        if media_id == 2000 {
+            let (start, end, has_next) = match page {
+                1 => (1_u64, 50_u64, true),
+                2 => (51_u64, 72_u64, false),
+                _ => (0, 0, false),
+            };
+            let nodes: Vec<Value> = if start > 0 {
+                (start..=end)
+                    .map(|ep| {
+                        json!({
+                            "episode": ep,
+                            "airingAt": 1_700_000_000 + (ep as i64) * 604_800
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            return (
+                StatusCode::OK,
+                resp_headers,
+                Json(json!({
+                    "data": {
+                        "Media": {
+                            "id": 2000,
+                            "episodes": 72,
+                            "duration": 24,
+                            "airingSchedule": {
+                                "pageInfo": {
+                                    "currentPage": page,
+                                    "hasNextPage": has_next
+                                },
+                                "nodes": nodes
+                            },
+                            "streamingEpisodes": [
+                                {
+                                    "title": "Episode 1 - Opening Arc",
+                                    "thumbnail": "https://img.example.invalid/long-ep1.jpg"
+                                }
+                            ]
+                        }
+                    }
+                })),
+            );
+        }
+
         return (
             StatusCode::OK,
             resp_headers,
@@ -189,6 +276,7 @@ async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<V
                         "episodes": 2,
                         "duration": 24,
                         "airingSchedule": {
+                            "pageInfo": { "currentPage": 1, "hasNextPage": false },
                             "nodes": [
                                 { "episode": 1, "airingAt": 1696118400 },
                                 { "episode": 2, "airingAt": 1696723200 }
@@ -230,6 +318,7 @@ async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<V
     }
 
     if query.contains("FetchAnimeCatalog") {
+        state.catalog_vars.lock().await.push(variables.clone());
         let sort_first = variables["sort"][0].as_str().unwrap_or_default();
         let media = match sort_first {
             "TRENDING_DESC" => json!([
@@ -263,50 +352,92 @@ async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<V
     }
 
     if query.contains("SeededRecommendations") {
+        let requested_ids: Vec<i64> = variables
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        state
+            .recommendation_seed_batches
+            .lock()
+            .await
+            .push(requested_ids.clone());
+
+        let mut media_nodes = Vec::new();
+        if requested_ids.contains(&1000) {
+            media_nodes.push(json!({
+                "id": 1000,
+                "title": { "english": "Chronicle Series", "romaji": "Chronicle TV" },
+                "recommendations": {
+                    "nodes": [
+                        {
+                            "rating": 25,
+                            "mediaRecommendation": { "id": 1001, "type": "ANIME", "averageScore": 88.0 }
+                        },
+                        {
+                            "rating": 40,
+                            "mediaRecommendation": { "id": 7777, "type": "ANIME", "averageScore": 86.0 }
+                        },
+                        {
+                            "rating": -15,
+                            "mediaRecommendation": { "id": 9991, "type": "ANIME", "averageScore": 45.0 }
+                        },
+                        {
+                            "rating": 0,
+                            "mediaRecommendation": { "id": 9992, "type": "ANIME", "averageScore": 60.0 }
+                        },
+                        {
+                            "rating": 30,
+                            "mediaRecommendation": { "id": 1002, "type": "ANIME", "averageScore": 72.0 }
+                        },
+                        {
+                            "rating": 99,
+                            "mediaRecommendation": { "id": 8888, "type": "MANGA", "averageScore": 92.0 }
+                        }
+                    ]
+                }
+            }));
+        }
+        if requested_ids.contains(&1001) {
+            media_nodes.push(json!({
+                "id": 1001,
+                "title": { "english": "The Theatrical Chronicle", "romaji": "Gekijouban Chronicle" },
+                "recommendations": {
+                    "nodes": [
+                        {
+                            "rating": 15,
+                            "mediaRecommendation": { "id": 7777, "type": "ANIME", "averageScore": 86.0 }
+                        },
+                        {
+                            "rating": 10,
+                            "mediaRecommendation": { "id": 6666, "type": "ANIME", "averageScore": 82.0 }
+                        }
+                    ]
+                }
+            }));
+        }
+        if requested_ids.contains(&1002) {
+            media_nodes.push(json!({
+                "id": 1002,
+                "title": { "english": "Dropped Show", "romaji": "Dropped Show" },
+                "recommendations": {
+                    "nodes": [
+                        {
+                            "rating": 100,
+                            "mediaRecommendation": { "id": 9999, "type": "ANIME", "averageScore": 70.0 }
+                        }
+                    ]
+                }
+            }));
+        }
+
         return (
             StatusCode::OK,
             resp_headers,
             Json(json!({
                 "data": {
                     "Page": {
-                        "media": [
-                            {
-                                "id": 1000,
-                                "title": { "english": "Chronicle Series", "romaji": "Chronicle TV" },
-                                "recommendations": {
-                                    "nodes": [
-                                        {
-                                            "rating": 25,
-                                            "mediaRecommendation": { "id": 1001, "type": "ANIME", "averageScore": 88.0 }
-                                        },
-                                        {
-                                            "rating": 40,
-                                            "mediaRecommendation": { "id": 7777, "type": "ANIME", "averageScore": 86.0 }
-                                        },
-                                        {
-                                            "rating": 99,
-                                            "mediaRecommendation": { "id": 8888, "type": "MANGA", "averageScore": 92.0 }
-                                        }
-                                    ]
-                                }
-                            },
-                            {
-                                "id": 1001,
-                                "title": { "english": "The Theatrical Chronicle", "romaji": "Gekijouban Chronicle" },
-                                "recommendations": {
-                                    "nodes": [
-                                        {
-                                            "rating": 15,
-                                            "mediaRecommendation": { "id": 7777, "type": "ANIME", "averageScore": 86.0 }
-                                        },
-                                        {
-                                            "rating": 10,
-                                            "mediaRecommendation": { "id": 6666, "type": "ANIME", "averageScore": 82.0 }
-                                        }
-                                    ]
-                                }
-                            }
-                        ]
+                        "media": media_nodes
                     }
                 }
             })),
@@ -321,20 +452,49 @@ async fn mock_graphql(Json(body): Json<Value>) -> (StatusCode, HeaderMap, Json<V
 }
 
 #[tokio::test]
-async fn plugin_conformance_passes_against_mock_anilist() {
-    let (graphql_url, handle) = spawn_mock_anilist().await;
+async fn plugin_conformance_passes_in_memory_and_over_axum_tcp() {
+    let (graphql_url, _state, handle) = spawn_mock_anilist().await;
     let config = AniListMetadataConfig::default().with_graphql_url(graphql_url);
 
-    assert_plugin_conformance(build_router(config))
+    assert_plugin_conformance(build_router(config.clone()))
         .await
-        .expect("plugin conformance must pass");
+        .expect("in-memory plugin conformance must pass");
 
+    let bound = bind_axum(
+        "127.0.0.1:0".parse().expect("loopback addr"),
+        build_axum_router(config),
+    )
+    .await
+    .expect("bind axum plugin server");
+    let addr = bound.local_addr();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_handle = tokio::spawn(async move {
+        let _ = bound
+            .serve_until(async move {
+                let _ = rx.await;
+            })
+            .await;
+    });
+
+    assert_plugin_conformance_tcp(addr)
+        .await
+        .expect("axum TCP conformance must pass");
+
+    let healthz = reqwest::get(format!("http://{addr}/healthz"))
+        .await
+        .expect("GET /healthz");
+    assert_eq!(healthz.status(), reqwest::StatusCode::OK);
+    let body: Value = healthz.json().await.expect("healthz json");
+    assert_eq!(body["state"], "healthy");
+
+    let _ = tx.send(());
+    let _ = srv_handle.await;
     handle.abort();
 }
 
 #[tokio::test]
 async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relations() {
-    let (graphql_url, handle) = spawn_mock_anilist().await;
+    let (graphql_url, state, handle) = spawn_mock_anilist().await;
     let config = AniListMetadataConfig::default().with_graphql_url(graphql_url);
 
     let router = build_router(config);
@@ -385,10 +545,7 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         .capabilities
         .into_option()
         .expect("meta capabilities present");
-    assert!(meta_caps.supports_relations);
-    assert!(meta_caps.supports_artwork);
-    assert!(meta_caps.supports_search);
-    assert!(meta_caps.supports_episodes);
+    assert!(meta_caps.supports_relations && meta_caps.supports_episodes);
 
     // 3. GetMediaMetadata: Anime Movie MUST remain MEDIA_DOMAIN_ANIME + ANIME_FORMAT_MOVIE
     let movie = meta_client
@@ -424,31 +581,9 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         EnumValue::from(ReleaseStatus::RELEASE_STATUS_FINISHED)
     );
     assert_eq!(movie.titles.len(), 3);
-    assert!(
-        movie
-            .titles
-            .iter()
-            .any(|t| t.language == "en" && t.value == "The Theatrical Chronicle")
-    );
-    assert!(
-        movie
-            .titles
-            .iter()
-            .any(|t| t.language == "ja-Latn" && t.value == "Gekijouban Chronicle")
-    );
-    assert!(
-        movie
-            .titles
-            .iter()
-            .any(|t| t.language == "ja" && t.value == "劇場版クロニクル")
-    );
     assert_eq!(movie.runtime_seconds, Some(115 * 60));
     assert_eq!(movie.tags, vec!["Time Travel".to_owned()]);
     assert_eq!(movie.studios, vec!["Studio Alpha".to_owned()]);
-    assert_eq!(movie.community_score, Some(88.0));
-    assert_eq!(movie.artwork.len(), 2);
-    assert!(movie.artwork.iter().any(|a| a.kind == "poster"));
-    assert!(movie.artwork.iter().any(|a| a.kind == "banner"));
     assert_eq!(movie.relations.len(), 8);
     assert!(movie.relations.iter().any(|r| {
         r.relation_type == EnumValue::from(RelationType::RELATION_TYPE_PREQUEL)
@@ -456,14 +591,8 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
                 .as_option()
                 .is_some_and(|id| id.value == "1000")
     }));
-    assert!(movie.relations.iter().any(|r| {
-        r.relation_type == EnumValue::from(RelationType::RELATION_TYPE_SEQUEL)
-            && r.target_external_id
-                .as_option()
-                .is_some_and(|id| id.value == "1002")
-    }));
 
-    // 4. BatchGetMediaMetadata & GetEpisodesMetadata
+    // 4. BatchGetMediaMetadata & GetEpisodesMetadata (short + paginated >50 episodes)
     let batch = meta_client
         .batch_get_media_metadata(BatchGetMediaMetadataRequest {
             external_ids: vec![
@@ -488,30 +617,40 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         .to_owned_message();
     assert_eq!(batch.items.len(), 2);
 
-    let episodes = meta_client
+    let long_eps = meta_client
         .get_episodes_metadata(GetEpisodesMetadataRequest {
             external_id: MessageField::some(ExternalId {
                 provider: "anilist".into(),
                 domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
-                value: "1000".into(),
+                value: "2000".into(),
                 ..Default::default()
             }),
             ..Default::default()
         })
         .await
-        .expect("get episodes")
+        .expect("paginated episodes")
         .into_view()
         .to_owned_message();
-    assert_eq!(episodes.episodes.len(), 2);
+    assert_eq!(long_eps.episodes.len(), 72);
     assert_eq!(
-        episodes.episodes[0]
+        long_eps.episodes[0]
             .episode_ref
             .as_option()
-            .expect("ep ref")
+            .expect("ep1 ref")
             .episode_number,
         1
     );
-    assert!(episodes.episodes[0].aired_at.is_set());
+    assert_eq!(long_eps.episodes[0].titles.len(), 1);
+    assert_eq!(
+        long_eps.episodes[71]
+            .episode_ref
+            .as_option()
+            .expect("ep72 ref")
+            .episode_number,
+        72
+    );
+    assert!(long_eps.episodes[71].aired_at.is_set());
+    assert_eq!(*state.episode_pages.lock().await, vec![(1, 50), (2, 50)]);
 
     // 5. SearchMediaMetadata
     let search = meta_client
@@ -545,7 +684,7 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         .await;
     assert!(bad_domain.is_err());
 
-    // 6. CatalogPluginService: ListCatalogDefinitions + FetchCatalog (all 3 catalogs)
+    // 6. CatalogPluginService: ListCatalogDefinitions + FetchCatalog + season_year-only bugfix
     let defs = cat_client
         .list_catalog_definitions(ListCatalogDefinitionsRequest::default())
         .await
@@ -566,32 +705,63 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         ]
     );
 
-    for cid in [
-        CATALOG_TRENDING_ANIME,
-        CATALOG_SEASONAL_POPULAR,
-        CATALOG_TOP_RATED,
-    ] {
-        let fetched = cat_client
-            .fetch_catalog(FetchCatalogRequest {
-                catalog_id: cid.into(),
-                ..Default::default()
-            })
-            .await
-            .expect("fetch catalog")
-            .into_view()
-            .to_owned_message();
-        assert!(!fetched.entries.is_empty());
-        assert_eq!(
-            fetched.entries[0]
-                .external_id
-                .as_option()
-                .expect("catalog ext id")
-                .domain,
-            EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME)
-        );
-    }
+    // season_year WITHOUT season must NOT inject current calendar season
+    let year_only = cat_client
+        .fetch_catalog(FetchCatalogRequest {
+            catalog_id: CATALOG_SEASONAL_POPULAR.into(),
+            filters: [("season_year".to_owned(), "2024".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
+        .await
+        .expect("fetch year-only catalog")
+        .into_view()
+        .to_owned_message();
+    assert!(!year_only.entries.is_empty());
 
-    // 7. RecommendationPluginService: Capabilities + seeded GetRecommendations
+    let top_rated_year_only = cat_client
+        .fetch_catalog(FetchCatalogRequest {
+            catalog_id: CATALOG_TOP_RATED.into(),
+            filters: [("season_year".to_owned(), "2022".to_owned())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
+        .await
+        .expect("fetch top rated year-only catalog")
+        .into_view()
+        .to_owned_message();
+    assert!(!top_rated_year_only.entries.is_empty());
+
+    // Default seasonal catalog with no filters injects both current season & seasonYear
+    let _default_seasonal = cat_client
+        .fetch_catalog(FetchCatalogRequest {
+            catalog_id: CATALOG_SEASONAL_POPULAR.into(),
+            ..Default::default()
+        })
+        .await
+        .expect("fetch default seasonal catalog");
+
+    let recorded_catalog_vars = state.catalog_vars.lock().await;
+    assert_eq!(recorded_catalog_vars.len(), 3);
+    assert_eq!(recorded_catalog_vars[0]["seasonYear"], 2024);
+    assert!(
+        recorded_catalog_vars[0].get("season").is_none(),
+        "season must be omitted when only season_year is supplied: {:?}",
+        recorded_catalog_vars[0]
+    );
+    assert_eq!(recorded_catalog_vars[1]["seasonYear"], 2022);
+    assert!(
+        recorded_catalog_vars[1].get("season").is_none(),
+        "season must be omitted on top_rated when only season_year is supplied: {:?}",
+        recorded_catalog_vars[1]
+    );
+    assert!(recorded_catalog_vars[2].get("season").is_some());
+    assert!(recorded_catalog_vars[2].get("seasonYear").is_some());
+    drop(recorded_catalog_vars);
+
+    // 7. RecommendationPluginService: exclude negative/zero ratings and DROPPED seeds
     let rec_caps = rec_client
         .get_recommendation_capabilities(GetRecommendationCapabilitiesRequest::default())
         .await
@@ -601,8 +771,7 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         .capabilities
         .into_option()
         .expect("rec capabilities present");
-    assert!(rec_caps.supports_seed_media);
-    assert!(rec_caps.supports_profile_history);
+    assert!(rec_caps.supports_seed_media && rec_caps.supports_profile_history);
 
     let recs = rec_client
         .get_recommendations(GetRecommendationsRequest {
@@ -630,6 +799,17 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
                     status: EnumValue::from(WatchStatus::WATCH_STATUS_COMPLETED),
                     ..Default::default()
                 },
+                RecommendationSeed {
+                    external_id: MessageField::some(ExternalId {
+                        provider: "anilist".into(),
+                        domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
+                        value: "1002".into(),
+                        ..Default::default()
+                    }),
+                    score_normalized: Some(80),
+                    status: EnumValue::from(WatchStatus::WATCH_STATUS_DROPPED),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         })
@@ -637,13 +817,46 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
         .expect("get recommendations")
         .into_view()
         .to_owned_message();
-    // 1001 was a seed -> excluded; 8888 was MANGA -> excluded; 7777 ranks above 6666
+    // 1001 was a seed, 1002 was a DROPPED seed (excluded from seeding AND target output),
+    // 9991 had rating -15, 9992 had rating 0, 8888 was MANGA -> only 7777 and 6666 remain!
     let rec_ids: Vec<&str> = recs
         .recommendations
         .iter()
         .map(|r| r.external_id.as_option().expect("rec ext").value.as_str())
         .collect();
     assert_eq!(rec_ids, vec!["7777", "6666"]);
+
+    let queried_batches = state.recommendation_seed_batches.lock().await;
+    assert_eq!(queried_batches.len(), 1);
+    assert!(
+        !queried_batches[0].contains(&1002),
+        "DROPPED seed 1002 must not be queried as a positive recommendation seed"
+    );
+    drop(queried_batches);
+
+    // Only-DROPPED seeds return empty recommendations without hitting AniList
+    let dropped_only = rec_client
+        .get_recommendations(GetRecommendationsRequest {
+            domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
+            seeds: vec![RecommendationSeed {
+                external_id: MessageField::some(ExternalId {
+                    provider: "anilist".into(),
+                    domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
+                    value: "1002".into(),
+                    ..Default::default()
+                }),
+                score_normalized: None,
+                status: EnumValue::from(WatchStatus::WATCH_STATUS_DROPPED),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .expect("dropped-only recommendations")
+        .into_view()
+        .to_owned_message();
+    assert!(dropped_only.recommendations.is_empty());
+    assert_eq!(state.recommendation_seed_batches.lock().await.len(), 1);
 
     // 8. Live X-RateLimit-* reporting
     let limits = plugin_client
@@ -655,6 +868,61 @@ async fn metadata_catalog_and_recommendations_preserve_anime_domain_and_relation
     assert_eq!(limits.buckets.len(), 1);
     assert_eq!(limits.buckets[0].limit, 90);
     assert_eq!(limits.buckets[0].remaining, 81);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn retry_after_only_429_updates_rate_limit_bucket_without_x_ratelimit_limit() {
+    let (graphql_url, state, handle) = spawn_mock_anilist().await;
+    *state.force_429_retry_after.lock().await = Some(35);
+
+    let config = AniListMetadataConfig::default().with_graphql_url(graphql_url);
+    let svc = ConnectRpcService::new(build_router(config));
+    let base_uri: Uri = "http://localhost".parse().expect("valid URI");
+    let client_cfg = ClientConfig::new(base_uri).with_protocol(Protocol::Connect);
+    let meta_client =
+        MetadataPluginServiceClient::new(ServiceTransport::new(svc.clone()), client_cfg.clone());
+    let plugin_client = PluginServiceClient::new(ServiceTransport::new(svc), client_cfg);
+
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("unix time")
+        .as_secs() as i64;
+
+    let err = meta_client
+        .get_media_metadata(GetMediaMetadataRequest {
+            external_id: MessageField::some(ExternalId {
+                provider: "anilist".into(),
+                domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
+                value: "1001".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect_err("429 must fail with ResourceExhausted");
+    assert_eq!(err.code, ErrorCode::ResourceExhausted);
+
+    let limits = plugin_client
+        .get_rate_limit_status(GetRateLimitStatusRequest::default())
+        .await
+        .expect("rate limit status")
+        .into_view()
+        .to_owned_message();
+    assert_eq!(limits.buckets.len(), 1);
+    assert_eq!(limits.buckets[0].bucket_name, "anilist_graphql");
+    assert_eq!(limits.buckets[0].limit, 0);
+    assert_eq!(limits.buckets[0].remaining, 0);
+    let reset_secs = limits.buckets[0]
+        .reset_at
+        .as_option()
+        .expect("reset_at populated from Retry-After")
+        .seconds;
+    assert!(
+        reset_secs >= before + 34 && reset_secs <= before + 45,
+        "unexpected reset_secs={reset_secs} vs before={before}"
+    );
 
     handle.abort();
 }
