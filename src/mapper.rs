@@ -119,11 +119,8 @@ pub(crate) fn map_media_to_proto(node: &AniListMediaNode) -> MediaMetadata {
             ..Default::default()
         });
     }
-    if let Some(banner_url) = node
-        .banner_image
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
+    let backdrop_url = node.banner_image.as_deref().and_then(image_url);
+    if let Some(banner_url) = &backdrop_url {
         artwork.push(Artwork {
             kind: "banner".to_owned(),
             url: banner_url.to_owned(),
@@ -163,6 +160,11 @@ pub(crate) fn map_media_to_proto(node: &AniListMediaNode) -> MediaMetadata {
         })
         .unwrap_or_default();
 
+    let next = node.next_airing_episode.as_ref().filter(|_| {
+        !matches!(node.status.as_deref(), Some("FINISHED" | "CANCELLED"))
+            && node.format.as_deref() != Some("MOVIE")
+    });
+
     // Domain invariant: every AniList anime entry (including MOVIE format) remains MEDIA_DOMAIN_ANIME.
     MediaMetadata {
         domain: EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME),
@@ -185,6 +187,12 @@ pub(crate) fn map_media_to_proto(node: &AniListMediaNode) -> MediaMetadata {
         studios,
         community_score: node.average_score,
         artwork,
+        backdrop_url,
+        next_airing_episode: next.and_then(|n| n.episode).filter(|n| *n > 0),
+        next_airing_at: next
+            .and_then(|n| n.airing_at)
+            .and_then(airing_timestamp)
+            .into(),
         relations,
         is_adult: node.is_adult.unwrap_or(false),
         ..Default::default()
@@ -266,7 +274,32 @@ pub(crate) fn parse_episode_number_from_title(title: &str) -> Option<u32> {
         .strip_prefix("Episode ")
         .or_else(|| trimmed.strip_prefix("episode "))?;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
+    if !rest[digits.len()..].starts_with(|ch: char| ch.is_whitespace() || ch == '-')
+        && digits.len() != rest.len()
+    {
+        return None;
+    }
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+pub(crate) fn image_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| raw.to_owned())
+}
+
+pub(crate) fn airing_timestamp(seconds: i64) -> Option<Timestamp> {
+    (1..=253_402_300_799)
+        .contains(&seconds)
+        .then_some(Timestamp {
+            seconds,
+            nanos: 0,
+            ..Default::default()
+        })
 }
 
 pub(crate) fn fuzzy_date_to_timestamp(fuzzy: &FuzzyDate) -> Option<Timestamp> {
@@ -281,4 +314,53 @@ pub(crate) fn fuzzy_date_to_timestamp(fuzzy: &FuzzyDate) -> Option<Timestamp> {
         nanos: 0,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_airings_and_missing_artwork_remain_optional() {
+        let media = |format: &str, status: &str| {
+            let node: AniListMediaNode = serde_json::from_value(serde_json::json!({
+                "id": 90, "format": format, "status": status,
+                "bannerImage": " ",
+                "nextAiringEpisode": {"episode": 0, "airingAt": 1800000120}
+            }))
+            .unwrap();
+            map_media_to_proto(&node)
+        };
+        let tv = media("TV", "RELEASING");
+        assert_eq!(tv.next_airing_episode, None);
+        assert_eq!(
+            tv.next_airing_at.as_option().map(|at| at.seconds),
+            Some(1800000120)
+        );
+        assert!(tv.backdrop_url.is_none());
+        assert!(!media("TV", "FINISHED").next_airing_at.is_set());
+        assert!(!media("MOVIE", "NOT_YET_RELEASED").next_airing_at.is_set());
+        assert!(airing_timestamp(0).is_none());
+        assert!(airing_timestamp(i64::MAX).is_none());
+    }
+
+    #[test]
+    fn stills_require_a_regular_episode_number_and_an_image_url() {
+        for title in [
+            "Episode 0",
+            "Episode 4.5",
+            "Episode 4b",
+            "Behind the scenes",
+            "",
+        ] {
+            assert_eq!(parse_episode_number_from_title(title), None);
+        }
+        assert_eq!(
+            parse_episode_number_from_title("episode 17 - Arrival"),
+            Some(17)
+        );
+        for invalid in ["  ", "unknown", "file:///tmp/preview.jpg"] {
+            assert!(image_url(invalid).is_none());
+        }
+    }
 }

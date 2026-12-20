@@ -11,6 +11,10 @@ Official AniList metadata, discovery catalog, and recommendation plugin for [Suy
 - **Seeded Recommendations**: Queries AniList `Media.recommendations` seeded from profile watch history entries.
 - **Live Rate-Limit Reporting**: Exposes AniList's `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers through `GetRateLimitStatus`.
 
+## Airing dates and artwork
+
+Single, batch and search results include the banner as preferred landscape artwork and the next scheduled episode when AniList reports them. The plugin pages through the airing schedule in groups of 50. It matches streaming thumbnails by episode number, so missing numbers leave gaps in the artwork. An episode can have a still without a known air date. Timestamps are UTC and include scheduled future airings.
+
 ## Configuration
 
 | Environment Variable | Required | Description |
@@ -31,4 +35,7 @@ Official AniList metadata, discovery catalog, and recommendation plugin for [Suy
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+cargo deny check
+docker build -t local/anilist-metadata:verify .
+python3 tests/container.py local/anilist-metadata:verify
 ```

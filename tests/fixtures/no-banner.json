@@ -1,0 +1,71 @@
+{
+  "data": {
+    "Media": {
+      "id": 205896,
+      "status": "RELEASING",
+      "episodes": null,
+      "bannerImage": null,
+      "nextAiringEpisode": {
+        "episode": 12,
+        "airingAt": 1798381800
+      },
+      "airingSchedule": {
+        "pageInfo": {
+          "currentPage": 1,
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "episode": 1,
+            "airingAt": 1791729000
+          },
+          {
+            "episode": 2,
+            "airingAt": 1792333800
+          },
+          {
+            "episode": 3,
+            "airingAt": 1792938600
+          },
+          {
+            "episode": 4,
+            "airingAt": 1793543400
+          },
+          {
+            "episode": 5,
+            "airingAt": 1794148200
+          },
+          {
+            "episode": 6,
+            "airingAt": 1794753000
+          },
+          {
+            "episode": 7,
+            "airingAt": 1795357800
+          },
+          {
+            "episode": 8,
+            "airingAt": 1795962600
+          },
+          {
+            "episode": 9,
+            "airingAt": 1796567400
+          },
+          {
+            "episode": 10,
+            "airingAt": 1797172200
+          },
+          {
+            "episode": 11,
+            "airingAt": 1797777000
+          },
+          {
+            "episode": 12,
+            "airingAt": 1798381800
+          }
+        ]
+      },
+      "streamingEpisodes": []
+    }
+  }
+}

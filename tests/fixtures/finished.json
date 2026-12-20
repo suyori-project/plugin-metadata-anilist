@@ -1,0 +1,129 @@
+{
+  "data": {
+    "Media": {
+      "id": 154587,
+      "episodes": 28,
+      "status": "FINISHED",
+      "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/154587-ivXNJ23SM1xB.jpg",
+      "nextAiringEpisode": null,
+      "airingSchedule": {
+        "pageInfo": {
+          "currentPage": 1,
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "episode": 5,
+            "airingAt": 1696600800
+          },
+          {
+            "episode": 6,
+            "airingAt": 1697205600
+          },
+          {
+            "episode": 7,
+            "airingAt": 1697810400
+          },
+          {
+            "episode": 8,
+            "airingAt": 1698415200
+          },
+          {
+            "episode": 9,
+            "airingAt": 1699020000
+          },
+          {
+            "episode": 10,
+            "airingAt": 1699624800
+          },
+          {
+            "episode": 11,
+            "airingAt": 1700229600
+          },
+          {
+            "episode": 12,
+            "airingAt": 1700834400
+          },
+          {
+            "episode": 13,
+            "airingAt": 1701439200
+          },
+          {
+            "episode": 14,
+            "airingAt": 1702044000
+          },
+          {
+            "episode": 15,
+            "airingAt": 1702648800
+          },
+          {
+            "episode": 16,
+            "airingAt": 1703253600
+          },
+          {
+            "episode": 17,
+            "airingAt": 1704463200
+          },
+          {
+            "episode": 18,
+            "airingAt": 1705068000
+          },
+          {
+            "episode": 19,
+            "airingAt": 1705672800
+          },
+          {
+            "episode": 20,
+            "airingAt": 1706277600
+          },
+          {
+            "episode": 21,
+            "airingAt": 1706882400
+          },
+          {
+            "episode": 22,
+            "airingAt": 1707487200
+          },
+          {
+            "episode": 23,
+            "airingAt": 1708092000
+          },
+          {
+            "episode": 24,
+            "airingAt": 1708696800
+          },
+          {
+            "episode": 25,
+            "airingAt": 1709301600
+          },
+          {
+            "episode": 26,
+            "airingAt": 1709906400
+          },
+          {
+            "episode": 27,
+            "airingAt": 1710511200
+          },
+          {
+            "episode": 28,
+            "airingAt": 1711116000
+          }
+        ]
+      },
+      "streamingEpisodes": [
+        {
+          "title": "Episode 1 - The Journey's End",
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/0a540e01e5d00a998a241d1ea23181ad1695991424_full.jpg"
+        },
+        {
+          "title": "Episode 5 - Phantoms of the Dead",
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire4-tmb/5511652dd902e2c68713a059d79524681696586792_full.jpg"
+        },
+        {
+          "title": "Episode 28 - It Would Be Embarrassing When We Met Again",
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/fccf5fe3454a077e0d68299b7453e5121711114121_full.jpg"
+        }
+      ]
+    }
+  }
+}

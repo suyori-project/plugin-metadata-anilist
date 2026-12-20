@@ -33,6 +33,7 @@ pub(crate) const MEDIA_FIELDS_FRAGMENT: &str = r#"
     averageScore
     coverImage { extraLarge large medium }
     bannerImage
+    nextAiringEpisode { episode airingAt }
     isAdult
     relations {
         edges {
@@ -175,6 +176,13 @@ pub(crate) struct RelatedMediaNode {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct Airing {
+    pub(crate) episode: Option<u32>,
+    pub(crate) airing_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AniListMediaNode {
     pub(crate) id: i64,
     #[serde(default)]
@@ -209,13 +217,14 @@ pub(crate) struct AniListMediaNode {
     pub(crate) cover_image: Option<CoverImageNode>,
     #[serde(default)]
     pub(crate) banner_image: Option<String>,
+    pub(crate) next_airing_episode: Option<Airing>,
     #[serde(default)]
     pub(crate) relations: Option<RelationsConnection>,
     #[serde(default)]
     pub(crate) is_adult: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageInfoNode {
     #[serde(default)]

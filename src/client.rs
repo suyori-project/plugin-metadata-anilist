@@ -4,16 +4,18 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use suyori_contracts::buffa::MessageField;
-use suyori_contracts::buffa_types::google::protobuf::Timestamp;
 use suyori_contracts::suyori::common::v1::{Artwork, ExternalId, LocalizedText};
 use suyori_contracts::suyori::plugin::v1::{EpisodeMetadata, MediaMetadata};
 
 use crate::graphql::{
-    ANILIST_PROVIDER, AniListError, AniListMediaNode, GraphQlContext, MAL_PROVIDER, MAX_BATCH_SIZE,
-    MEDIA_FIELDS_FRAGMENT, PageInfoNode, PageMeta, build_page_meta, execute_graphql,
+    ANILIST_PROVIDER, Airing, AniListError, AniListMediaNode, GraphQlContext, MAL_PROVIDER,
+    MAX_BATCH_SIZE, MEDIA_FIELDS_FRAGMENT, PageInfoNode, PageMeta, build_page_meta,
+    execute_graphql,
 };
-use crate::mapper::{empty_episode_metadata, map_media_to_proto, parse_episode_number_from_title};
+use crate::mapper::{
+    airing_timestamp, empty_episode_metadata, image_url, map_media_to_proto,
+    parse_episode_number_from_title,
+};
 use crate::service::PLUGIN_ID;
 
 /// AniList maximum nodes returned per `airingSchedule` page.
@@ -59,7 +61,7 @@ struct EpisodesMediaNode {
     #[serde(default)]
     airing_schedule: Option<AiringScheduleConnection>,
     #[serde(default)]
-    streaming_episodes: Vec<StreamingEpisodeNode>,
+    streaming_episodes: Option<Vec<Option<StreamingEpisodeNode>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,14 +70,7 @@ struct AiringScheduleConnection {
     #[serde(default)]
     page_info: Option<PageInfoNode>,
     #[serde(default)]
-    nodes: Vec<AiringScheduleNode>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AiringScheduleNode {
-    episode: u32,
-    airing_at: i64,
+    nodes: Option<Vec<Option<Airing>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,29 +205,39 @@ pub async fn fetch_episodes_metadata(
                 &mut by_ep,
                 media_id,
                 runtime_seconds,
-                media.streaming_episodes,
+                media
+                    .streaming_episodes
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flatten(),
             );
+        } else if media.id != media_id {
+            return Err(AniListError::Upstream(
+                "episode response changed media ID".into(),
+            ));
         }
 
         let mut has_next_page = false;
         if let Some(schedule) = media.airing_schedule {
-            let received_any = !schedule.nodes.is_empty();
-            for node in schedule.nodes {
-                let ep = by_ep.entry(node.episode).or_insert_with(|| {
-                    empty_episode_metadata(media_id, node.episode, runtime_seconds)
-                });
-                ep.aired_at = MessageField::some(Timestamp {
-                    seconds: node.airing_at,
-                    nanos: 0,
-                    ..Default::default()
-                });
+            let info = schedule.page_info.unwrap_or_default();
+            let nodes = schedule.nodes.unwrap_or_default();
+            has_next_page = info.has_next_page.unwrap_or(false);
+            if info.current_page.is_some_and(|actual| actual != page)
+                || (has_next_page && (nodes.is_empty() || page == MAX_AIRING_SCHEDULE_PAGES))
+            {
+                return Err(AniListError::Upstream("incomplete AniList schedule".into()));
             }
-            has_next_page = received_any
-                && schedule
-                    .page_info
-                    .as_ref()
-                    .and_then(|p| p.has_next_page)
-                    .unwrap_or(false);
+            for node in nodes.into_iter().flatten() {
+                let Some(number) = node.episode.filter(|n| *n > 0) else {
+                    continue;
+                };
+                let ep = by_ep
+                    .entry(number)
+                    .or_insert_with(|| empty_episode_metadata(media_id, number, runtime_seconds));
+                if let Some(at) = node.airing_at.and_then(airing_timestamp) {
+                    ep.aired_at = Some(at).into();
+                }
+            }
         }
 
         if !has_next_page {
@@ -240,11 +245,14 @@ pub async fn fetch_episodes_metadata(
         }
     }
 
-    if by_ep.is_empty()
-        && let Some(total) = total_episodes
-    {
+    if let Some(total) = total_episodes {
+        if total > AIRING_SCHEDULE_PER_PAGE * MAX_AIRING_SCHEDULE_PAGES {
+            return Err(AniListError::Upstream("episode count exceeds limit".into()));
+        }
         for num in 1..=total {
-            by_ep.insert(num, empty_episode_metadata(media_id, num, runtime_seconds));
+            by_ep
+                .entry(num)
+                .or_insert_with(|| empty_episode_metadata(media_id, num, runtime_seconds));
         }
     }
 
@@ -313,14 +321,18 @@ fn merge_streaming_episodes(
     by_ep: &mut BTreeMap<u32, EpisodeMetadata>,
     media_id: i64,
     runtime_seconds: Option<u32>,
-    streaming_episodes: Vec<StreamingEpisodeNode>,
+    streaming_episodes: impl Iterator<Item = StreamingEpisodeNode>,
 ) {
-    for (idx, stream_ep) in streaming_episodes.into_iter().enumerate() {
-        let ep_num = stream_ep
+    // Streaming entries can be sparse, duplicated and out of order. The
+    // list position is not enough to assign a still to an episode.
+    for stream_ep in streaming_episodes {
+        let Some(ep_num) = stream_ep
             .title
             .as_deref()
             .and_then(parse_episode_number_from_title)
-            .unwrap_or_else(|| u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX));
+        else {
+            continue;
+        };
         let ep = by_ep
             .entry(ep_num)
             .or_insert_with(|| empty_episode_metadata(media_id, ep_num, runtime_seconds));
@@ -332,7 +344,10 @@ fn merge_streaming_episodes(
                 ..Default::default()
             });
         }
-        if let Some(thumb) = stream_ep.thumbnail.filter(|s| !s.trim().is_empty()) {
+        if let Some(thumb) = stream_ep.thumbnail.as_deref().and_then(image_url)
+            && !ep.artwork.iter().any(|image| image.url == thumb)
+        {
+            ep.still_url.get_or_insert_with(|| thumb.clone());
             ep.artwork.push(Artwork {
                 kind: "thumbnail".to_owned(),
                 url: thumb,
