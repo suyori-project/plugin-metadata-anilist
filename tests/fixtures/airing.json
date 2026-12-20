@@ -1,0 +1,75 @@
+{
+  "data": {
+    "Media": {
+      "id": 195604,
+      "status": "RELEASING",
+      "episodes": 13,
+      "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/195604-lQpCzTziSA17.jpg",
+      "nextAiringEpisode": {
+        "episode": 13,
+        "airingAt": 1798293600
+      },
+      "airingSchedule": {
+        "pageInfo": {
+          "currentPage": 1,
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "episode": 1,
+            "airingAt": 1791036000
+          },
+          {
+            "episode": 2,
+            "airingAt": 1791640800
+          },
+          {
+            "episode": 3,
+            "airingAt": 1792245600
+          },
+          {
+            "episode": 4,
+            "airingAt": 1792850400
+          },
+          {
+            "episode": 5,
+            "airingAt": 1793455200
+          },
+          {
+            "episode": 6,
+            "airingAt": 1794060000
+          },
+          {
+            "episode": 7,
+            "airingAt": 1794664800
+          },
+          {
+            "episode": 8,
+            "airingAt": 1795269600
+          },
+          {
+            "episode": 9,
+            "airingAt": 1795874400
+          },
+          {
+            "episode": 10,
+            "airingAt": 1796479200
+          },
+          {
+            "episode": 11,
+            "airingAt": 1797084000
+          },
+          {
+            "episode": 12,
+            "airingAt": 1797688800
+          },
+          {
+            "episode": 13,
+            "airingAt": 1798293600
+          }
+        ]
+      },
+      "streamingEpisodes": []
+    }
+  }
+}

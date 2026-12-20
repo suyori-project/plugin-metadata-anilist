@@ -29,7 +29,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = AniListMetadataConfig::from_env()?;
     let router = build_axum_router(config);
 
-    bind_axum(addr, router).await?.serve_until_signal().await?;
+    let server = bind_axum(addr, router).await?;
+    tracing::info!(address = %server.local_addr(), "AniList metadata service listening");
+    server.serve_until_signal().await?;
 
     Ok(())
 }
