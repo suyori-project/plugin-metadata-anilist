@@ -251,7 +251,7 @@ pub(crate) fn empty_episode_metadata(
             canonical_media_id: String::new(),
             kind: EnumValue::from(EpisodeKind::EPISODE_KIND_REGULAR),
             season_number: None,
-            episode_number,
+            episode_number: Some(episode_number),
             absolute_number: Some(episode_number),
             external_ids: vec![ExternalId {
                 provider: ANILIST_PROVIDER.to_owned(),
@@ -259,6 +259,7 @@ pub(crate) fn empty_episode_metadata(
                 value: format!("{media_id}:{episode_number}"),
                 confidence: 1.0,
                 source_plugin_id: PLUGIN_ID.to_owned(),
+                globally_unique_episode_id: true,
                 ..Default::default()
             }],
             ..Default::default()

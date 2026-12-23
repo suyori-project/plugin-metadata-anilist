@@ -103,6 +103,7 @@ async fn catalog_filters_and_recommendations_preserve_anime_domain() {
         .into_option()
         .expect("rec capabilities present");
     assert!(rec_caps.supports_seed_media && rec_caps.supports_profile_history);
+    assert_eq!(rec_caps.supported_seed_id_providers, vec!["anilist"]);
 
     let recs = rec_client
         .get_recommendations(GetRecommendationsRequest {
