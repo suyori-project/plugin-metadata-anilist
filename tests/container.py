@@ -95,6 +95,14 @@ def check(address, upstream):
     assert (
         call(address, BASE + "GetManifest", {})["manifest"]["id"] == "metadata_anilist"
     )
+    meta_caps = call(address, API + "GetMetadataCapabilities", {})["capabilities"]
+    assert meta_caps["nativeIdProvider"] == "anilist"
+    rec_caps = call(
+        address,
+        "suyori.plugin.v1.RecommendationPluginService/GetRecommendationCapabilities",
+        {},
+    )["capabilities"]
+    assert rec_caps["supportedSeedIdProviders"] == ["anilist"]
     upstream.calls = 0
     for number, record in RECORDS.items():
         body = {"externalId": external(number)}

@@ -43,6 +43,7 @@ impl MetadataPluginService for AniListMetadataPlugin {
             supports_artwork: true,
             supports_search: true,
             max_batch_size: MAX_BATCH_SIZE,
+            native_id_provider: ANILIST_PROVIDER.to_owned(),
             ..Default::default()
         };
 
@@ -195,6 +196,7 @@ impl RecommendationPluginService for AniListMetadataPlugin {
             supported_domains: vec![EnumValue::from(MediaDomain::MEDIA_DOMAIN_ANIME)],
             supports_seed_media: true,
             supports_profile_history: true,
+            supported_seed_id_providers: vec![ANILIST_PROVIDER.to_owned()],
             ..Default::default()
         };
 

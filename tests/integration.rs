@@ -119,6 +119,7 @@ async fn metadata_preserves_anime_domain_and_relations() {
         .into_option()
         .expect("meta capabilities present");
     assert!(meta_caps.supports_relations && meta_caps.supports_episodes);
+    assert_eq!(meta_caps.native_id_provider, "anilist");
 
     // 3. GetMediaMetadata: Anime Movie MUST remain MEDIA_DOMAIN_ANIME + ANIME_FORMAT_MOVIE
     let movie = meta_client
@@ -211,7 +212,18 @@ async fn metadata_preserves_anime_domain_and_relations() {
             .as_option()
             .expect("ep1 ref")
             .episode_number,
-        1
+        Some(1)
+    );
+    assert!(
+        long_eps.episodes[0]
+            .episode_ref
+            .as_option()
+            .expect("ep1 ref")
+            .external_ids
+            .iter()
+            .any(|e| e.provider == "anilist"
+                && e.value == "2000:1"
+                && e.globally_unique_episode_id)
     );
     assert_eq!(long_eps.episodes[0].titles.len(), 1);
     assert_eq!(
@@ -220,7 +232,7 @@ async fn metadata_preserves_anime_domain_and_relations() {
             .as_option()
             .expect("ep72 ref")
             .episode_number,
-        72
+        Some(72)
     );
     assert!(long_eps.episodes[71].aired_at.is_set());
     assert_eq!(*state.episode_pages.lock().await, vec![(1, 50), (2, 50)]);
